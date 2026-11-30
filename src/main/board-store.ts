@@ -83,7 +83,7 @@ export function reconcile(board: Board): Board {
 }
 
 /**
- * 看板檔的讀寫。一律同步 I/O：檔案只有幾 KB，而 libuv threadpool 的 worker 曾經全部叫不醒
+ * 看板檔的讀寫。一律同步 I/O：檔案只有幾 KB，而 libuv threadpool 的 worker 曾疑似全部叫不醒
  * （見 threadpool-watchdog），走它的話載入與存檔會永遠不回來。
  */
 export class BoardStore {

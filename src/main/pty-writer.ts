@@ -13,7 +13,7 @@ type WriteSync = (fd: number, buffer: Buffer, offset: number) => number
 
 /**
  * 用同步寫入把輸入送進 pty，取代 node-pty 內建走 libuv threadpool 的 fs.write：
- * threadpool 的 worker 曾經全部睡著叫不醒（見 threadpool-watchdog），走它的話終端就打不了字。
+ * threadpool 的 worker 曾疑似全部睡著叫不醒（見 threadpool-watchdog），走它的話終端就打不了字。
  * fd 必須是 nonblocking（node-pty 開 pty 時已設定），寫不下時拿到 EAGAIN、稍後重試，不會卡住主執行緒。
  */
 export class PtyWriter {

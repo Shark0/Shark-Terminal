@@ -1,8 +1,9 @@
 /**
  * 定期探測 libuv threadpool 是否還在運作。
  *
- * 2026-11-30 的快照證實：4 條 worker 全部睡在 cond wait，佇列裡有工作卻沒人領，而且不會自己恢復；
- * 疑似 macOS condvar 的問題（libuv #5280 症狀相同，未證實是同一個 bug）。
+ * 2026-11-30 的快照顯示 4 條 worker 全部睡在 cond wait，而已送出 close 的 fd 還開著；
+ * 由此推論佇列裡有工作卻沒有 worker 領（沒有直接看到佇列內容），卡住後約 11 分鐘到重啟前都沒有恢復。
+ * 底層原因未證實，症狀與 libuv #5280（macOS condvar）相同。
  * 因此 pty 輸入、看板讀寫、session 掃描、讀 branch 都改用同步 I/O，不再經過 threadpool；
  * 看門狗留著記錄發生時間與現場。probe 傳入一個走 threadpool 的非同步操作（例如 fs.stat），
  * 探測沒在門檻內回來就記錄下來。

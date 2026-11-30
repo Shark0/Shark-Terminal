@@ -40,9 +40,10 @@ pruneDiagnostics(diagnosticsDir, DIAGNOSTICS_KEEP, DIAGNOSTICS_MAX_AGE_MS)
 
 /**
  * threadpool 看門狗：探測走 fs.stat（會經過 libuv threadpool），30 秒一輪、超過 5 秒算異常。
- * 曾發生 app 無法輸入、重開視窗卡在載入中、⌘Q 關不掉，原因是 threadpool 的 worker 叫不醒。
+ * 2026-11-02 發生過 app 無法輸入、重開視窗卡在載入中、⌘Q 關不掉，11-26 再次無法輸入且清理逾時；
+ * 兩次都沒有快照，原因未證實，只知道這些操作當時都經過 threadpool。11-30 那次的快照見 threadpool-watchdog。
  * 這些路徑已改為不經過 threadpool；卡住超過 60 秒仍抓診斷快照、存看板，
- * 並詢問是否重新啟動（卡住後不會自己恢復）
+ * 並詢問是否重新啟動（已知的卡住都沒有自己恢復）
  */
 const WATCHDOG_INTERVAL_MS = 30_000
 const WATCHDOG_THRESHOLD_MS = 5_000
