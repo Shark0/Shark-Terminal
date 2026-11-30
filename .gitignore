@@ -6,3 +6,4 @@ release/
 *.log
 .superpowers/
 docs/
+__pycache__/
