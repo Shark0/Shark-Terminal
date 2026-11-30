@@ -114,4 +114,52 @@ describe('ThreadpoolWatchdog', () => {
     dog.stop()
     expect(error).toHaveBeenCalledWith(expect.stringContaining('onStuck'), expect.objectContaining({ err: expect.any(Error) }))
   })
+
+  describe('探測統計', () => {
+    const REPORT_MS = 10_000
+
+    it('每隔 reportMs 記一筆次數、平均與最大延遲，然後歸零', async () => {
+      const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+      const delays = [100, 300]
+      const probe = () =>
+        new Promise<void>((resolve) => {
+          const delay = delays.shift()
+          if (delay === undefined) resolve()
+          else setTimeout(resolve, delay)
+        })
+      const dog = new ThreadpoolWatchdog(probe, 4000, 5000, null, REPORT_MS)
+      dog.start()
+      await vi.advanceTimersByTimeAsync(12_000)
+      expect(log).toHaveBeenCalledTimes(1)
+      expect(log).toHaveBeenCalledWith(expect.stringContaining('統計'), { probes: 2, avgMs: 200, maxMs: 300, slow: 0 })
+      await vi.advanceTimersByTimeAsync(12_000)
+      dog.stop()
+      expect(log).toHaveBeenLastCalledWith(expect.stringContaining('統計'), expect.objectContaining({ maxMs: 0 }))
+    })
+
+    it('超過門檻的探測計入 slow', async () => {
+      vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+      const probe = () => new Promise<void>((resolve) => setTimeout(resolve, 800))
+      const dog = new ThreadpoolWatchdog(probe, 4000, 500, null, REPORT_MS)
+      dog.start()
+      await vi.advanceTimersByTimeAsync(12_000)
+      dog.stop()
+      expect(log).toHaveBeenCalledWith(expect.any(String), { probes: 2, avgMs: 800, maxMs: 800, slow: 2 })
+    })
+
+    it('一開始卡住就先記下卡住前的統計，不等 reportMs', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {})
+      const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+      const probe = vi.fn().mockResolvedValueOnce(undefined).mockReturnValue(new Promise<void>(() => {}))
+      const dog = new ThreadpoolWatchdog(probe, 1000, 500, null, REPORT_MS)
+      dog.start()
+      await vi.advanceTimersByTimeAsync(3000)
+      expect(log).toHaveBeenCalledTimes(1)
+      expect(log).toHaveBeenCalledWith(expect.any(String), { probes: 1, avgMs: 0, maxMs: 0, slow: 0 })
+      await vi.advanceTimersByTimeAsync(30_000)
+      dog.stop()
+      expect(log).toHaveBeenCalledTimes(1)
+    })
+  })
 })

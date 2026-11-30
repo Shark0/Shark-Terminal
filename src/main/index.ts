@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { BrowserWindow, app, dialog } from 'electron'
 import * as nodePty from 'node-pty'
 import { BoardStore } from './board-store'
+import { runCloseExperiment } from './close-experiment'
 import { runWithDeadline } from './deadline'
 import { installFileLog } from './file-log'
 import { withoutInheritedIdentity } from './inherited-env'
@@ -48,6 +49,9 @@ pruneDiagnostics(diagnosticsDir, DIAGNOSTICS_KEEP, DIAGNOSTICS_MAX_AGE_MS)
 const WATCHDOG_INTERVAL_MS = 30_000
 const WATCHDOG_THRESHOLD_MS = 5_000
 const WATCHDOG_ALERT_MS = 60_000
+/** close 實驗會動到 threadpool 佇列，等 sample（3 秒）取樣完原始現場再做 */
+const CLOSE_EXPERIMENT_DELAY_MS = 8_000
+const CLOSE_EXPERIMENT_WAIT_MS = 1_000
 const watchdog = new ThreadpoolWatchdog(() => fs.stat(homedir()), WATCHDOG_INTERVAL_MS, WATCHDOG_THRESHOLD_MS, {
   alertMs: WATCHDOG_ALERT_MS,
   onStuck: handleThreadpoolStuck,
@@ -57,6 +61,7 @@ const watchdog = new ThreadpoolWatchdog(() => fs.stat(homedir()), WATCHDOG_INTER
 function handleThreadpoolStuck(stuckMs: number): void {
   const snapshot = captureStuckDiagnostics(diagnosticsDir, { stuckMs, version: app.getVersion() })
   store.flush()
+  if (snapshot) setTimeout(() => runCloseExperiment(snapshot, CLOSE_EXPERIMENT_WAIT_MS), CLOSE_EXPERIMENT_DELAY_MS)
 
   const options = {
     type: 'warning' as const,

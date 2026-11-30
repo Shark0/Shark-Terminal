@@ -17,6 +17,18 @@ export interface StuckAlert {
   onStuck: (stuckMs: number) => void
 }
 
+/** 一段期間的探測統計，看卡住之前延遲有沒有變化 */
+interface ProbeStats {
+  probes: number
+  totalMs: number
+  maxMs: number
+  slow: number
+}
+
+const emptyStats = (): ProbeStats => ({ probes: 0, totalMs: 0, maxMs: 0, slow: 0 })
+
+const REPORT_MS = 24 * 60 * 60 * 1000
+
 export class ThreadpoolWatchdog {
   private timer: NodeJS.Timeout | null = null
   /** 進行中探測的開始時間；null 代表目前沒有探測在跑 */
@@ -25,16 +37,20 @@ export class ThreadpoolWatchdog {
   private reportedStuck = false
   /** 這次卡住是否已經呼叫過 onStuck */
   private alerted = false
+  private stats = emptyStats()
+  private lastReportAt = 0
 
   constructor(
     private readonly probe: () => Promise<unknown>,
     private readonly intervalMs: number,
     private readonly thresholdMs: number,
     private readonly stuckAlert: StuckAlert | null = null,
+    private readonly reportMs: number = REPORT_MS,
   ) {}
 
   start(): void {
     if (this.timer) return
+    this.lastReportAt = Date.now()
     this.timer = setInterval(() => this.tick(), this.intervalMs)
     // 看門狗不該讓 app 因為它而延遲結束
     this.timer.unref?.()
@@ -49,6 +65,8 @@ export class ThreadpoolWatchdog {
   private tick(): void {
     if (this.startedAt !== null) {
       const stuckMs = Date.now() - this.startedAt
+      // 剛卡住時先記下卡住前的統計，之後可能就直接重啟了
+      if (!this.reportedStuck) this.reportStats()
       this.reportedStuck = true
       console.error('[watchdog] threadpool 探測一直沒回來，非同步 fs 操作可能全部卡住', { stuckMs })
       if (this.stuckAlert && !this.alerted && stuckMs >= this.stuckAlert.alertMs) {
@@ -62,6 +80,8 @@ export class ThreadpoolWatchdog {
       return
     }
 
+    if (Date.now() - this.lastReportAt >= this.reportMs) this.reportStats()
+
     const startedAt = Date.now()
     this.startedAt = startedAt
     this.reportedStuck = false
@@ -69,6 +89,7 @@ export class ThreadpoolWatchdog {
     this.probe()
       .then(() => {
         const elapsedMs = Date.now() - startedAt
+        this.record(elapsedMs)
         if (this.reportedStuck) {
           console.warn('[watchdog] threadpool 已恢復', { elapsedMs })
         } else if (elapsedMs > this.thresholdMs) {
@@ -81,5 +102,20 @@ export class ThreadpoolWatchdog {
       .finally(() => {
         this.startedAt = null
       })
+  }
+
+  private record(elapsedMs: number): void {
+    this.stats.probes++
+    this.stats.totalMs += elapsedMs
+    this.stats.maxMs = Math.max(this.stats.maxMs, elapsedMs)
+    if (elapsedMs > this.thresholdMs) this.stats.slow++
+  }
+
+  private reportStats(): void {
+    const { probes, totalMs, maxMs, slow } = this.stats
+    const avgMs = probes === 0 ? 0 : Math.round(totalMs / probes)
+    console.log('[watchdog] threadpool 探測統計', { probes, avgMs, maxMs, slow })
+    this.stats = emptyStats()
+    this.lastReportAt = Date.now()
   }
 }
