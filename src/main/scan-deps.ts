@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { promises as fs } from 'node:fs'
+import fs from 'node:fs'
 import path from 'node:path'
 import { resolveGitDir } from './git'
 import type { ClaudeSession, ScanDeps } from './session-scan'
@@ -46,6 +46,10 @@ function run(file: string, args: string[], options: RunOptions = {}): Promise<st
  * getClaudeConfigDir 回傳 Claude Code 的設定目錄（預設 ~/.claude，可用 CLAUDE_CONFIG_DIR 改），
  * 它把每個 session 的狀態寫在 <configDir>/sessions/<pid>.json；用 getter 是因為設定目錄
  * 要靠 login shell 探測、啟動後才確定，掃描器不必等它。
+ *
+ * 檔案一律同步讀取：都是本機小檔，而這裡每 3 秒一輪，走 libuv threadpool 的話
+ * worker 一叫不醒掃描就整個停擺（見 threadpool-watchdog），也徒增 worker 睡醒次數。
+ * 代價是卡片目錄位於失聯的網路掛載點時會卡住主執行緒。
  */
 export function createNodeScanDeps(getClaudeConfigDir: () => string): ScanDeps {
   return {
@@ -67,7 +71,7 @@ export function createNodeScanDeps(getClaudeConfigDir: () => string): ScanDeps {
       const file = path.join(getClaudeConfigDir(), 'sessions', `${pid}.json`)
       let raw: string
       try {
-        raw = await fs.readFile(file, 'utf8')
+        raw = fs.readFileSync(file, 'utf8')
       } catch (err) {
         // 不是 claude 的程序沒有這個檔，是常態；其他錯誤要當成「暫時讀不到」保留上一輪記憶
         if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null
@@ -92,7 +96,7 @@ export function createNodeScanDeps(getClaudeConfigDir: () => string): ScanDeps {
     isWorktreeRoot: async (dir) => {
       const gitEntry = path.join(dir, '.git')
       try {
-        if (!(await fs.stat(gitEntry)).isFile()) return false
+        if (!fs.statSync(gitEntry).isFile()) return false
       } catch (err) {
         // 沒有 .git 是往上找的正常路徑；ENOTDIR 是路徑中段被檔案佔住，同樣正常
         const code = (err as NodeJS.ErrnoException).code
@@ -103,12 +107,12 @@ export function createNodeScanDeps(getClaudeConfigDir: () => string): ScanDeps {
       }
       // .git 是檔案不代表就是 worktree：submodule 與 --separate-git-dir 的 repo 也是檔案，
       // 只有 gitdir 指向 <repo>/.git/worktrees/<name> 的才是
-      const gitDir = await resolveGitDir(gitEntry)
+      const gitDir = resolveGitDir(gitEntry)
       if (!gitDir) return false
       return path.basename(path.dirname(gitDir)) === 'worktrees'
     },
 
-    realpath: (p) => fs.realpath(p),
+    realpath: async (p) => fs.realpathSync.native(p),
   }
 }
 

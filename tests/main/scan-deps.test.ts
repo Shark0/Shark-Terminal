@@ -1,4 +1,4 @@
-import { promises as fs } from 'node:fs'
+import nodeFs, { promises as fs } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -131,9 +131,9 @@ describe('isWorktreeRoot', () => {
 
   it('stat 遇到權限錯誤（EACCES）時回 false 並記錄 warning', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    const statSpy = vi
-      .spyOn(fs, 'stat')
-      .mockRejectedValueOnce(Object.assign(new Error('許可權不足'), { code: 'EACCES' }))
+    const statSpy = vi.spyOn(nodeFs, 'statSync').mockImplementationOnce(() => {
+      throw Object.assign(new Error('許可權不足'), { code: 'EACCES' })
+    })
     expect(await createNodeScanDeps(() => root).isWorktreeRoot(path.join(root, 'nope'))).toBe(false)
     expect(warn).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ code: 'EACCES' }))
     statSpy.mockRestore()

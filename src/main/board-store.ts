@@ -1,4 +1,4 @@
-import { promises as fs, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import fs from 'node:fs'
 import path from 'node:path'
 import type { Board, BoardLoadResult, Card, Column } from '@shared/types'
 import { createDefaultBoard } from '@shared/factory'
@@ -82,17 +82,17 @@ export function reconcile(board: Board): Board {
   return { ...board, columns }
 }
 
+/**
+ * 看板檔的讀寫。一律同步 I/O：檔案只有幾 KB，而 libuv threadpool 的 worker 曾經全部叫不醒
+ * （見 threadpool-watchdog），走它的話載入與存檔會永遠不回來。
+ */
 export class BoardStore {
   private timer: NodeJS.Timeout | null = null
   private pending: Board | null = null
-  /** 最近一次 save 的內容；pending 交給非同步寫入後就清空，flushSync 要靠這份 */
-  private latest: Board | null = null
   /** 讀檔失敗且原檔可能存在時進入唯讀，避免後續寫入覆蓋掉讀不到的原檔 */
   private readOnly = false
-  /** tmp 檔名遞增序號，同一毫秒內的併發呼叫也不會撞名（Date.now() 沒有這個保證） */
+  /** tmp 檔名遞增序號，同一毫秒內的連續寫入也不會撞名（Date.now() 沒有這個保證） */
   private tmpSeq = 0
-  /** 進行中的寫入，flush() 必須等它完成才能讓 app 安全退出 */
-  private writing: Promise<void> | null = null
   /** 最近一次寫入是否失敗（磁碟滿、權限變更等）；供 UI 提示使用 */
   private writeFailed = false
   private errorCb: ((message: string) => void) | null = null
@@ -117,16 +117,16 @@ export class BoardStore {
     this.errorCb = cb
   }
 
-  async load(): Promise<BoardLoadResult> {
+  load(): BoardLoadResult {
     let raw: string
     try {
-      raw = await fs.readFile(this.filePath, 'utf8')
+      raw = fs.readFileSync(this.filePath, 'utf8')
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code
       if (code === 'ENOENT') {
         // 首次啟動：建立預設看板並立即落地，之後的 save 才有檔案可覆蓋
         const board = createDefaultBoard()
-        await this.writeAtomic(board)
+        this.writeAtomic(board)
         return { board, recoveredFrom: null, readOnly: false }
       }
       // 檔案存在但讀不到（權限、fd 耗盡等）：絕不能覆寫它。
@@ -145,12 +145,12 @@ export class BoardStore {
       parsed = JSON.parse(raw)
     } catch (err) {
       console.warn('[board-store] board.json 解析失敗，備份後回退預設看板', { err })
-      return { board: await this.resetToDefault(), recoveredFrom: await this.backup(raw), readOnly: false }
+      return { board: this.resetToDefault(), recoveredFrom: this.backup(raw), readOnly: false }
     }
 
     if (!isValidBoard(parsed)) {
       console.warn('[board-store] board.json 結構不符，備份後回退預設看板')
-      return { board: await this.resetToDefault(), recoveredFrom: await this.backup(raw), readOnly: false }
+      return { board: this.resetToDefault(), recoveredFrom: this.backup(raw), readOnly: false }
     }
 
     // 結構合法只是引用錯亂，修好就好，不該讓使用者整個看板消失
@@ -164,77 +164,33 @@ export class BoardStore {
       return
     }
     this.pending = board
-    this.latest = board
     if (this.timer) clearTimeout(this.timer)
-    this.timer = setTimeout(() => {
-      void this.flush().catch((err) => {
-        console.error('[board-store] debounce 存檔失敗', { filePath: this.filePath, err })
-      })
-    }, this.debounceMs)
+    this.timer = setTimeout(() => this.flush(), this.debounceMs)
   }
 
-  /**
-   * 立即寫出待寫入內容，app 結束前呼叫以免最後一次變更遺失。
-   * 即使目前沒有待寫入內容，也要等前一次尚未完成的寫入——debounce 計時器可能剛好
-   * 搶先觸發過一次 flush()，那次的 writeAtomic 還在跑，這裡不等的話 app.exit()
-   * 會在寫入中途把程序砍掉，留下半截 .tmp 檔或舊內容。
-   */
-  async flush(): Promise<void> {
+  /** 立即寫出待寫入內容，app 結束前呼叫以免最後一次變更遺失；寫入失敗由 writeAtomic 通報，不會拋出 */
+  flush(): void {
     if (this.readOnly) return
     if (this.timer) {
       clearTimeout(this.timer)
       this.timer = null
     }
     const board = this.pending
-    if (board) {
-      this.pending = null
-      // 串接而非覆蓋：前一次寫入可能還在進行，覆蓋參照會讓後面的 flush() 等不到它
-      const nextWriting: Promise<void> = (this.writing ?? Promise.resolve()).then(async () => {
-        await this.writeAtomic(board)
-        // 只有當自己仍是目前最新的一條鏈時才清空，避免清掉後面已經排進來的鏈參照
-        if (this.writing === nextWriting) this.writing = null
-      })
-      this.writing = nextWriting
-    }
-    if (this.writing) await this.writing
-  }
-
-  /**
-   * 用同步 I/O 寫出最近一次 save 的內容，給 threadpool 卡死時用：
-   * 那時非同步寫入永遠不會完成，flush() 也就永遠等不到。
-   * 不論 pending 是否已交給非同步寫入都寫 latest，最新內容才不會卡在那條永遠不會完成的寫入裡。
-   */
-  flushSync(): void {
-    if (this.readOnly || !this.latest) return
-    // 不動 timer 與 pending：threadpool 若恢復，卡住的舊寫入會先落地，
-    // 留著的 debounce 才能接著把最新內容再寫一次，不會被舊內容蓋掉
-    const tmp = `${this.filePath}.${process.pid}.${this.tmpSeq++}.tmp`
-    try {
-      mkdirSync(path.dirname(this.filePath), { recursive: true })
-      writeFileSync(tmp, JSON.stringify(this.latest, null, 2), 'utf8')
-      renameSync(tmp, this.filePath)
-      this.writeFailed = false
-    } catch (err) {
-      console.error('[board-store] 同步寫入 board.json 失敗', { filePath: this.filePath, err })
-      this.writeFailed = true
-      try {
-        rmSync(tmp, { force: true })
-      } catch (cleanupErr) {
-        console.warn('[board-store] 清理暫存檔失敗，可能殘留 .tmp', { tmp, err: cleanupErr })
-      }
-    }
+    if (!board) return
+    this.pending = null
+    this.writeAtomic(board)
   }
 
   /**
    * 先寫 .tmp 再 rename——rename 是原子操作，避免寫到一半中斷造成半截 JSON。
-   * tmp 檔名帶 pid 與遞增序號，避免併發呼叫（例如 renderer 端短時間內觸發兩次 load）搶同一個檔名造成 rename 競態。
+   * tmp 檔名帶 pid 與遞增序號，避免撞到其他程序或先前殘留的暫存檔。
    */
-  private async writeAtomic(board: Board): Promise<void> {
+  private writeAtomic(board: Board): void {
     const tmp = `${this.filePath}.${process.pid}.${this.tmpSeq++}.tmp`
     try {
-      await fs.mkdir(path.dirname(this.filePath), { recursive: true })
-      await fs.writeFile(tmp, JSON.stringify(board, null, 2), 'utf8')
-      await fs.rename(tmp, this.filePath)
+      fs.mkdirSync(path.dirname(this.filePath), { recursive: true })
+      fs.writeFileSync(tmp, JSON.stringify(board, null, 2), 'utf8')
+      fs.renameSync(tmp, this.filePath)
       this.writeFailed = false
     } catch (err) {
       console.error('[board-store] 寫入 board.json 失敗', { filePath: this.filePath, err })
@@ -244,7 +200,7 @@ export class BoardStore {
       this.errorCb?.(`看板寫入失敗：${message}`)
       // 清理暫存檔本身也可能失敗（權限等），絕不可讓它把例外往外拋
       try {
-        await fs.rm(tmp, { force: true })
+        fs.rmSync(tmp, { force: true })
       } catch (cleanupErr) {
         console.warn('[board-store] 清理暫存檔失敗，可能殘留 .tmp', { tmp, err: cleanupErr })
       }
@@ -252,10 +208,10 @@ export class BoardStore {
   }
 
   /** 回傳備份檔路徑供 UI 提示；備份失敗回傳 null，但仍照常回退預設看板 */
-  private async backup(raw: string): Promise<string | null> {
+  private backup(raw: string): string | null {
     const target = `${this.filePath}.corrupt-${Date.now()}`
     try {
-      await fs.writeFile(target, raw, 'utf8')
+      fs.writeFileSync(target, raw, 'utf8')
       console.warn('[board-store] 已備份損毀的 board.json', { target })
       return target
     } catch (err) {
@@ -264,9 +220,9 @@ export class BoardStore {
     }
   }
 
-  private async resetToDefault(): Promise<Board> {
+  private resetToDefault(): Board {
     const board = createDefaultBoard()
-    await this.writeAtomic(board)
+    this.writeAtomic(board)
     return board
   }
 }

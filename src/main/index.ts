@@ -11,6 +11,7 @@ import { PtyManager } from './pty-manager'
 import { createNodeScanDeps, probeClaudeConfigDir } from './scan-deps'
 import { SessionScanner } from './session-scan'
 import { captureStuckDiagnostics, pruneDiagnostics } from './stuck-diagnostics'
+import { useSyncWrite } from './pty-writer'
 import { registerIpc } from './ipc'
 import { ThreadpoolWatchdog } from './threadpool-watchdog'
 
@@ -38,10 +39,10 @@ const DIAGNOSTICS_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000
 pruneDiagnostics(diagnosticsDir, DIAGNOSTICS_KEEP, DIAGNOSTICS_MAX_AGE_MS)
 
 /**
- * threadpool 看門狗：探測走 fs.stat（與 pty 輸入、讀寫看板共用 libuv threadpool），
- * 30 秒一輪、超過 5 秒算異常。曾發生 app 無法輸入、重開視窗卡在載入中、⌘Q 關不掉，
- * 三者都指向 threadpool 被佔滿，靠它在 log 留下發生時間。
- * 卡住超過 60 秒就抓診斷快照、同步存看板，並詢問是否重新啟動（卡住後不會自己恢復）
+ * threadpool 看門狗：探測走 fs.stat（會經過 libuv threadpool），30 秒一輪、超過 5 秒算異常。
+ * 曾發生 app 無法輸入、重開視窗卡在載入中、⌘Q 關不掉，原因是 threadpool 的 worker 叫不醒。
+ * 這些路徑已改為不經過 threadpool；卡住超過 60 秒仍抓診斷快照、存看板，
+ * 並詢問是否重新啟動（卡住後不會自己恢復）
  */
 const WATCHDOG_INTERVAL_MS = 30_000
 const WATCHDOG_THRESHOLD_MS = 5_000
@@ -54,16 +55,18 @@ const watchdog = new ThreadpoolWatchdog(() => fs.stat(homedir()), WATCHDOG_INTER
 /** 此時 threadpool 仍卡著：只能用同步 I/O、子程序與原生對話框，不可 await 任何 fs 操作 */
 function handleThreadpoolStuck(stuckMs: number): void {
   const snapshot = captureStuckDiagnostics(diagnosticsDir, { stuckMs, version: app.getVersion() })
-  store.flushSync()
+  store.flush()
 
   const options = {
     type: 'warning' as const,
-    message: 'Shark Terminal 內部卡住了，終端輸入暫時無法運作',
+    message: 'Shark Terminal 的背景 I/O 卡住了',
     detail:
-      '看板已另外存檔。重新啟動後，卡片裡的 Claude session 會關閉，需要再開一次。' +
+      '終端輸入與看板存檔不受影響，可以先把手上的工作收尾再重新啟動。' +
+      '重新啟動後，卡片裡的 Claude session 會關閉，需要再開一次。' +
       (snapshot ? `\n\n診斷資料：${snapshot}` : ''),
     buttons: ['重新啟動', '稍後'],
-    defaultId: 0,
+    // 終端仍可輸入，對話框跳出時使用者可能正在打字，按到 Enter 不該關掉所有 session
+    defaultId: 1,
     cancelId: 1,
   }
   const prompt = mainWindow ? dialog.showMessageBox(mainWindow, options) : dialog.showMessageBox(options)
@@ -82,18 +85,20 @@ function handleThreadpoolStuck(stuckMs: number): void {
     })
 }
 
-/** 結束前清理的上限：flush 與 killAll 走 fs / 信號，卡住時不能讓 app 永遠關不掉 */
+/** 結束前清理的上限：killAll 卡住時不能讓 app 永遠關不掉 */
 const QUIT_CLEANUP_TIMEOUT_MS = 3000
 
 const ptyManager = new PtyManager(
   (opts) =>
-    nodePty.spawn(opts.file, opts.args, {
-      name: 'xterm-256color',
-      cwd: opts.cwd,
-      cols: opts.cols,
-      rows: opts.rows,
-      env: opts.env as Record<string, string>,
-    }),
+    useSyncWrite(
+      nodePty.spawn(opts.file, opts.args, {
+        name: 'xterm-256color',
+        cwd: opts.cwd,
+        cols: opts.cols,
+        rows: opts.rows,
+        env: opts.env as Record<string, string>,
+      }),
+    ),
   cleanEnv,
 )
 
@@ -181,26 +186,22 @@ let cleaningUp = false
 app.on('before-quit', (event) => {
   if (cleaningUp) {
     // 清理進行中：一律攔截，退出完全交給清理完成後的 app.exit()，
-    // 否則使用者連按 ⌘Q 會搶在 flush 寫完之前退出
+    // 否則使用者連按 ⌘Q 會搶在 killAll 完成之前退出
     event.preventDefault()
     return
   }
   event.preventDefault()
   cleaningUp = true
-  // threadpool 卡死時下面的 flush 永遠不會完成，先用同步寫入把看板落地
-  if (watchdog.isStuck) store.flushSync()
+  // 同步寫入，返回時看板已落地，不受後面的清理逾時影響
+  store.flush()
   scanner.stop()
   watchdog.stop()
   void (async () => {
     try {
-      const cleanup = (async () => {
-        await store.flush()
-        await ptyManager.killAll()
-      })()
-      // 期限用 setTimeout 計時、不經過 threadpool：threadpool 卡死時 flush 永遠不會回來，
+      // 期限用 setTimeout 計時、不經過 threadpool；
       // 沒有上限的話 app 會卡在「已核准結束卻不退出」，只能重開機
-      if ((await runWithDeadline(cleanup, QUIT_CLEANUP_TIMEOUT_MS)) === 'timeout') {
-        console.error('[main] 結束前清理逾時，放棄等待直接關閉，最後一次看板變更可能沒存到', {
+      if ((await runWithDeadline(ptyManager.killAll(), QUIT_CLEANUP_TIMEOUT_MS)) === 'timeout') {
+        console.error('[main] 結束前清理逾時，放棄等待直接關閉，部分 session 可能沒有正常收攤', {
           timeoutMs: QUIT_CLEANUP_TIMEOUT_MS,
         })
       }
@@ -208,7 +209,7 @@ app.on('before-quit', (event) => {
       console.error('[main] 結束前清理失敗，仍繼續關閉', { err })
     }
     // 用 app.exit() 直接結束，避免再次觸發 before-quit——
-    // 若改用 app.quit()，使用者在 flush/killAll 跑完前又按一次 ⌘Q 時，
+    // 若改用 app.quit()，使用者在 killAll 跑完前又按一次 ⌘Q 時，
     // 第二次 before-quit 不會被攔截，有機會搶在清理完成前真的退出
     app.exit()
   })()

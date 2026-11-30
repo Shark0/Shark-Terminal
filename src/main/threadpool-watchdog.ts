@@ -1,9 +1,11 @@
 /**
  * 定期探測 libuv threadpool 是否還在運作。
  *
- * pty 輸入（node-pty 用 fs.write）、讀看板（board:load）、結束前存檔都要經過 threadpool；
- * 它被佔滿時這三件事會同時失效，畫面卻看不出原因。probe 傳入一個走 threadpool 的
- * 非同步操作（例如 fs.stat），探測沒在門檻內回來就記錄下來，留給事後追查。
+ * 2026-11-30 的快照證實：4 條 worker 全部睡在 cond wait，佇列裡有工作卻沒人領，而且不會自己恢復；
+ * 疑似 macOS condvar 的問題（libuv #5280 症狀相同，未證實是同一個 bug）。
+ * 因此 pty 輸入、看板讀寫、session 掃描、讀 branch 都改用同步 I/O，不再經過 threadpool；
+ * 看門狗留著記錄發生時間與現場。probe 傳入一個走 threadpool 的非同步操作（例如 fs.stat），
+ * 探測沒在門檻內回來就記錄下來。
  *
  * 同一時間只有一個探測在跑：卡住時不再疊新的探測，免得自己也去佔 threadpool。
  */
@@ -30,11 +32,6 @@ export class ThreadpoolWatchdog {
     private readonly stuckAlert: StuckAlert | null = null,
   ) {}
 
-  /** 目前的探測是否已被判定卡住（至少一輪沒回來）；恢復後變回 false */
-  get isStuck(): boolean {
-    return this.startedAt !== null && this.reportedStuck
-  }
-
   start(): void {
     if (this.timer) return
     this.timer = setInterval(() => this.tick(), this.intervalMs)
@@ -52,7 +49,7 @@ export class ThreadpoolWatchdog {
     if (this.startedAt !== null) {
       const stuckMs = Date.now() - this.startedAt
       this.reportedStuck = true
-      console.error('[watchdog] threadpool 探測一直沒回來，fs 操作與 pty 輸入可能全部卡住', { stuckMs })
+      console.error('[watchdog] threadpool 探測一直沒回來，非同步 fs 操作可能全部卡住', { stuckMs })
       if (this.stuckAlert && !this.alerted && stuckMs >= this.stuckAlert.alertMs) {
         this.alerted = true
         try {

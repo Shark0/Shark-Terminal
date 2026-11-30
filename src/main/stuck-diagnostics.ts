@@ -38,7 +38,12 @@ const COMMANDS: DiagnosticCommand[] = [
   },
 ]
 
-/** 依資源型別計數，例如 { FSReqPromise: 3, Timeout: 5 }；fs 請求堆積但 worker 閒著，代表完成通知沒送回主迴圈 */
+/**
+ * 依資源型別計數，例如 { FSReqPromise: 3, Timeout: 5 }。
+ * fs 請求堆積但 worker 閒著時有兩種可能，靠 CloseReq 搭配 lsof 分辨：
+ * 該關的 fd 還開著 → close 沒有 worker 執行，worker 叫不醒；
+ * fd 已經不在 → worker 做完了，是完成通知沒送回主迴圈。
+ */
 function countActiveResources(): Record<string, number> {
   const counts: Record<string, number> = {}
   for (const type of process.getActiveResourcesInfo()) counts[type] = (counts[type] ?? 0) + 1

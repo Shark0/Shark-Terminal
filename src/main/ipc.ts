@@ -11,9 +11,9 @@ export function registerIpc(
   scanner: SessionScanner,
   getWindow: () => BrowserWindow | null,
 ): void {
-  ipcMain.handle('board:load', async () => {
+  ipcMain.handle('board:load', () => {
     try {
-      return await store.load()
+      return store.load()
     } catch (err) {
       console.error('[ipc] board:load 失敗', { err })
       throw err
@@ -21,7 +21,7 @@ export function registerIpc(
   })
   ipcMain.handle('board:save', (_event, board: Board) => {
     store.save(board)
-    // save() 是 debounce 非同步落地，這裡回報的是「目前為止」最近一次寫入的成敗，
+    // save() 有 debounce、稍後才落地，這裡回報的是「目前為止」最近一次寫入的成敗，
     // 供 renderer 判斷要不要顯示寫入失敗警告
     return { writeFailed: store.hasWriteFailure }
   })
@@ -45,9 +45,9 @@ export function registerIpc(
     ptyManager.kill(cardId)
   })
 
-  ipcMain.handle('git:branch', async (_event, cwd: string) => {
+  ipcMain.handle('git:branch', (_event, cwd: string) => {
     try {
-      return await readBranch(cwd)
+      return readBranch(cwd)
     } catch (err) {
       console.error('[ipc] git:branch 失敗', { cwd, err })
       throw err

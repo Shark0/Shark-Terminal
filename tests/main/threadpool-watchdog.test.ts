@@ -76,7 +76,6 @@ describe('ThreadpoolWatchdog', () => {
     dog.start()
     await vi.advanceTimersByTimeAsync(2000)
     expect(onStuck).not.toHaveBeenCalled()
-    expect(dog.isStuck).toBe(true)
     await vi.advanceTimersByTimeAsync(1000)
     expect(onStuck).toHaveBeenCalledTimes(1)
     expect(onStuck).toHaveBeenCalledWith(2000)
@@ -85,7 +84,7 @@ describe('ThreadpoolWatchdog', () => {
     expect(onStuck).toHaveBeenCalledTimes(1)
   })
 
-  it('恢復後 isStuck 變回 false，下一次卡住會再通報', async () => {
+  it('恢復後下一次卡住會再通報', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {})
     vi.spyOn(console, 'error').mockImplementation(() => {})
     const onStuck = vi.fn()
@@ -97,7 +96,6 @@ describe('ThreadpoolWatchdog', () => {
     expect(onStuck).toHaveBeenCalledTimes(1)
     release()
     await vi.advanceTimersByTimeAsync(0)
-    expect(dog.isStuck).toBe(false)
     await vi.advanceTimersByTimeAsync(2000)
     dog.stop()
     expect(onStuck).toHaveBeenCalledTimes(2)

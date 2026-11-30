@@ -1,4 +1,4 @@
-import { promises as fs } from 'node:fs'
+import nodeFs, { promises as fs } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -122,7 +122,7 @@ describe('reconcile', () => {
 describe('BoardStore.load', () => {
   it('檔案不存在時回傳預設看板並建立檔案', async () => {
     const store = new BoardStore(file)
-    const { board, recoveredFrom, readOnly } = await store.load()
+    const { board, recoveredFrom, readOnly } = store.load()
     expect(board.columns).toEqual([])
     expect(recoveredFrom).toBeNull()
     expect(readOnly).toBe(false)
@@ -132,7 +132,7 @@ describe('BoardStore.load', () => {
   it('讀回先前存檔的內容', async () => {
     const original = sampleBoard()
     await fs.writeFile(file, JSON.stringify(original))
-    const { board, recoveredFrom, readOnly } = await new BoardStore(file).load()
+    const { board, recoveredFrom, readOnly } = new BoardStore(file).load()
     expect(board).toEqual(original)
     expect(recoveredFrom).toBeNull()
     expect(readOnly).toBe(false)
@@ -142,7 +142,7 @@ describe('BoardStore.load', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     await fs.writeFile(file, '{ 這不是合法 JSON')
 
-    const { board, recoveredFrom, readOnly } = await new BoardStore(file).load()
+    const { board, recoveredFrom, readOnly } = new BoardStore(file).load()
     expect(board.columns).toHaveLength(0)
     expect(Object.keys(board.cards)).toHaveLength(0)
     expect(readOnly).toBe(false)
@@ -159,7 +159,7 @@ describe('BoardStore.load', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     await fs.writeFile(file, JSON.stringify({ version: 99, foo: 'bar' }))
 
-    const { board, recoveredFrom, readOnly } = await new BoardStore(file).load()
+    const { board, recoveredFrom, readOnly } = new BoardStore(file).load()
     expect(board.columns).toHaveLength(0)
     expect(recoveredFrom).not.toBeNull()
     expect(readOnly).toBe(false)
@@ -174,7 +174,7 @@ describe('BoardStore.load', () => {
     broken.columns[0].cardIds.push('card_不存在')
     await fs.writeFile(file, JSON.stringify(broken))
 
-    const { board, recoveredFrom, readOnly } = await new BoardStore(file).load()
+    const { board, recoveredFrom, readOnly } = new BoardStore(file).load()
     expect(board.columns[0].cardIds).toEqual(['card_1'])
     expect(board.cards.card_1).toBeDefined()
     expect(recoveredFrom).toBeNull()
@@ -222,7 +222,7 @@ describe('BoardStore.save', () => {
     board.columns[0].title = '立即寫出'
     store.save(board)
 
-    await store.flush()
+    store.flush()
 
     const written = JSON.parse(await fs.readFile(file, 'utf8')) as Board
     expect(written.columns[0].title).toBe('立即寫出')
@@ -230,104 +230,15 @@ describe('BoardStore.save', () => {
 
   it('沒有待寫入內容時 flush 不建立檔案', async () => {
     const store = new BoardStore(file, DEBOUNCE)
-    await store.flush()
+    store.flush()
     await expect(fs.access(file)).rejects.toThrow()
   })
 
   it('寫檔後不留下 .tmp 暫存檔', async () => {
     const store = new BoardStore(file, DEBOUNCE)
     store.save(sampleBoard())
-    await store.flush()
+    store.flush()
     expect((await fs.readdir(root)).filter((f) => f.endsWith('.tmp'))).toEqual([])
-  })
-
-  it('flush() 會等待 debounce 觸發後仍在進行中的寫入，不會提早返回', async () => {
-    const store = new BoardStore(file, DEBOUNCE)
-    const board = sampleBoard()
-
-    // 卡住 writeFile：模擬慢磁碟，寫入在 debounce 觸發後尚未完成
-    let releaseWrite: () => void = () => {}
-    const gate = new Promise<void>((resolve) => {
-      releaseWrite = resolve
-    })
-    const realWriteFile = fs.writeFile.bind(fs)
-    const writeFileSpy = vi
-      .spyOn(fs, 'writeFile')
-      .mockImplementation(async (...args: Parameters<typeof fs.writeFile>) => {
-        await gate
-        return realWriteFile(...args)
-      })
-
-    store.save(board)
-    // 等 debounce 觸發：此時內部的 flush() 已呼叫 writeAtomic，但卡在 gate 尚未完成
-    await wait(DEBOUNCE * 3)
-
-    let flushResolved = false
-    const flushPromise = store.flush().then(() => {
-      flushResolved = true
-    })
-
-    // 這裡如果 flush() 沒有等待進行中的寫入，會在此時就已經 resolve——
-    // 這正是舊實作的問題：pending 已被前一次 flush() 清空，第二次 flush() 誤判無事可做
-    await wait(20)
-    expect(flushResolved).toBe(false)
-
-    releaseWrite()
-    await flushPromise
-    expect(flushResolved).toBe(true)
-
-    const written = JSON.parse(await fs.readFile(file, 'utf8')) as Board
-    expect(written).toEqual(board)
-
-    writeFileSpy.mockRestore()
-  })
-
-  it('連續兩次寫入串接而非覆蓋：flush() 會等到兩次都真正完成', async () => {
-    const store = new BoardStore(file, DEBOUNCE)
-    const boardA = sampleBoard()
-    boardA.columns[0].title = 'A'
-    const boardB = sampleBoard()
-    boardB.columns[0].title = 'B'
-
-    // 每次 writeFile 都卡住，用一個佇列收集釋放函式，讓測試逐一控制放行時機
-    const releases: Array<() => void> = []
-    const realWriteFile = fs.writeFile.bind(fs)
-    const writeFileSpy = vi
-      .spyOn(fs, 'writeFile')
-      .mockImplementation(async (...args: Parameters<typeof fs.writeFile>) => {
-        await new Promise<void>((resolve) => releases.push(resolve))
-        return realWriteFile(...args)
-      })
-
-    store.save(boardA)
-    await wait(DEBOUNCE * 3) // debounce 觸發，A 的 writeAtomic 已開始並卡住
-
-    store.save(boardB)
-    await wait(DEBOUNCE * 3) // debounce 再觸發，B 的 flush() 應該串接在 A 後面，不會覆蓋
-
-    // B 必須等 A 完成才會真的呼叫 writeFile——如果是覆蓋（舊寫法）而非串接，
-    // 這裡 releases 會立刻變成 2（B 提前開始寫），下面的斷言會抓到
-    expect(releases).toHaveLength(1)
-
-    let flushResolved = false
-    const flushPromise = store.flush().then(() => {
-      flushResolved = true
-    })
-
-    releases[0]() // 放行 A
-    await wait(20) // 讓 A 完成、觸發 B 開始並卡住
-
-    expect(flushResolved).toBe(false) // B 還沒完成，flush() 不該提早 resolve
-    expect(releases).toHaveLength(2)
-
-    releases[1]() // 放行 B
-    await flushPromise
-    expect(flushResolved).toBe(true)
-
-    const written = JSON.parse(await fs.readFile(file, 'utf8')) as Board
-    expect(written.columns[0].title).toBe('B') // 最終內容是最後一次寫入的
-
-    writeFileSpy.mockRestore()
   })
 })
 
@@ -342,7 +253,7 @@ describe('BoardStore 唯讀模式與清理失敗', () => {
 
     try {
       const store = new BoardStore(file)
-      const { board, recoveredFrom, readOnly } = await store.load()
+      const { board, recoveredFrom, readOnly } = store.load()
 
       expect(board.columns).toEqual([])
       expect(recoveredFrom).toBeNull()
@@ -367,9 +278,9 @@ describe('BoardStore 唯讀模式與清理失敗', () => {
 
     const store = new BoardStore(file, DEBOUNCE)
     try {
-      await store.load()
+      store.load()
       store.save(sampleBoard())
-      await store.flush()
+      store.flush()
     } finally {
       await fs.chmod(file, 0o644)
     }
@@ -388,7 +299,9 @@ describe('BoardStore 唯讀模式與清理失敗', () => {
   it('writeAtomic 清理暫存檔失敗時不會拋出', async () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => {})
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    const rm = vi.spyOn(fs, 'rm').mockRejectedValue(new Error('清理失敗'))
+    const rm = vi.spyOn(nodeFs, 'rmSync').mockImplementation(() => {
+      throw new Error('清理失敗')
+    })
 
     // 讓寫入路徑本身失敗：filePath 的上層目錄其實是一個檔案，mkdir 必定失敗
     await fs.writeFile(path.join(root, 'notadir'), 'x')
@@ -397,7 +310,7 @@ describe('BoardStore 唯讀模式與清理失敗', () => {
     const store = new BoardStore(badFile, DEBOUNCE)
     store.save(sampleBoard())
 
-    await expect(store.flush()).resolves.toBeUndefined()
+    expect(() => store.flush()).not.toThrow()
 
     expect(error).toHaveBeenCalled()
     expect(warn).toHaveBeenCalledWith(
@@ -412,38 +325,21 @@ describe('BoardStore 唯讀模式與清理失敗', () => {
   })
 })
 
-describe('BoardStore.flushSync', () => {
-  it('同步寫出最近一次 save 的內容，不必等 debounce', async () => {
+describe('BoardStore 不經過 threadpool', () => {
+  it('flush 返回時內容已落地', () => {
     const store = new BoardStore(file, 10_000)
     const board = sampleBoard()
     board.columns[0].title = '同步寫出'
     store.save(board)
 
-    store.flushSync()
+    store.flush()
 
-    const written = JSON.parse(await fs.readFile(file, 'utf8')) as Board
+    const written = JSON.parse(nodeFs.readFileSync(file, 'utf8')) as Board
     expect(written.columns[0].title).toBe('同步寫出')
-    expect((await fs.readdir(root)).filter((f) => f.endsWith('.tmp'))).toEqual([])
   })
 
-  it('非同步寫入已接手（threadpool 卡住時永遠不會完成）仍會寫出最新內容', async () => {
-    const store = new BoardStore(file, 10_000)
-    const board = sampleBoard()
-    board.columns[0].title = '已交給非同步寫入'
-    store.save(board)
-    // 不 await：模擬 writeAtomic 卡在 threadpool，pending 已被清空
-    const inFlight = store.flush()
-
-    store.flushSync()
-
-    const written = JSON.parse(await fs.readFile(file, 'utf8')) as Board
-    expect(written.columns[0].title).toBe('已交給非同步寫入')
-    await inFlight
-  })
-
-  it('從未 save 過時不建立檔案', async () => {
-    const store = new BoardStore(file, 10_000)
-    store.flushSync()
-    await expect(fs.access(file)).rejects.toThrow()
+  it('load 直接回傳結果而非 Promise', () => {
+    nodeFs.writeFileSync(file, JSON.stringify(sampleBoard()))
+    expect(new BoardStore(file).load().board).toEqual(sampleBoard())
   })
 })
