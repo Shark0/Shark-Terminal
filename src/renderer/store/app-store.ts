@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import type { Board, PtyStatus } from '@shared/types'
+import { DEFAULT_CARD_COMMAND, type Board, type PtyStatus } from '@shared/types'
 import { disposeTerminal, ensureTerminal } from '../terminal/terminal-registry'
 import { newCard, newColumn, pickColumnColor } from '@shared/factory'
 import {
@@ -19,6 +19,7 @@ import { clearActivity, computeStatus } from './pty-activity'
 export interface CardInput {
   title: string
   cwd: string
+  command?: string
   note?: string
 }
 
@@ -36,9 +37,15 @@ interface AppState {
   ptyStatus: Record<string, PtyStatus>
   /** key 為 cwd，多張卡片指向同一目錄時共用 */
   branches: Record<string, string | null>
+  /** Claude 回合結束後還沒被看過的卡片（顯示紅點）；key 為 cardId，不存檔 */
+  unread: Record<string, true>
 
   loadBoard: () => Promise<void>
+  /** 選取卡片即視為看過，清掉它的未讀 */
   setActiveCard: (cardId: string | null) => void
+  /** Claude 回合結束時呼叫。watching 為 true（該卡片正開著且視窗在前景）時使用者已經看到，不標未讀 */
+  markUnread: (cardId: string, watching: boolean) => void
+  clearUnread: (cardId: string) => void
   dismissRecoveryNotice: () => void
   /** main 端透過 onBoardWriteError 主動推播寫入失敗時呼叫 */
   setWriteFailedNotice: () => void
@@ -81,6 +88,14 @@ export const useAppStore = create<AppState>((set, get) => {
     void window.gc.board.save(board).then(notifyIfWriteFailed)
   }
 
+  /** 卡片被刪除時連同未讀一起清掉，否則 Dock badge 會卡著一個再也點不掉的數字 */
+  const withoutUnread = (unread: Record<string, true>, cardIds: string[]): Record<string, true> => {
+    if (!cardIds.some((id) => unread[id])) return unread
+    const next = { ...unread }
+    for (const id of cardIds) delete next[id]
+    return next
+  }
+
   /**
    * 進行中的載入。併發呼叫共用同一個 Promise，避免較晚 resolve 的那次
    * 用舊快照覆蓋期間的所有變更（StrictMode 會讓 effect 跑兩次）。
@@ -96,6 +111,7 @@ export const useAppStore = create<AppState>((set, get) => {
     writeFailedNotice: false,
     ptyStatus: {},
     branches: {},
+    unread: {},
 
     loadBoard: () => {
       if (loading) return loading
@@ -113,7 +129,20 @@ export const useAppStore = create<AppState>((set, get) => {
       return loading
     },
 
-    setActiveCard: (cardId) => set({ activeCardId: cardId }),
+    setActiveCard: (cardId) =>
+      set((state) => ({
+        activeCardId: cardId,
+        unread: cardId ? withoutUnread(state.unread, [cardId]) : state.unread,
+      })),
+
+    markUnread: (cardId, watching) =>
+      set((state) => {
+        // 卡片已被刪除時，延遲送達的推播不該留下一個點不掉的未讀
+        if (watching || !state.board.cards[cardId] || state.unread[cardId]) return state
+        return { unread: { ...state.unread, [cardId]: true } }
+      }),
+
+    clearUnread: (cardId) => set((state) => ({ unread: withoutUnread(state.unread, [cardId]) })),
 
     dismissRecoveryNotice: () => set({ recoveryNotice: null }),
 
@@ -142,7 +171,7 @@ export const useAppStore = create<AppState>((set, get) => {
       set((state) => {
         const ptyStatus = { ...state.ptyStatus }
         delete ptyStatus[cardId]
-        return { ptyStatus }
+        return { ptyStatus, unread: withoutUnread(state.unread, [cardId]) }
       })
       persist(deleteCard(get().board, cardId))
     },
@@ -179,7 +208,7 @@ export const useAppStore = create<AppState>((set, get) => {
       set((state) => {
         const ptyStatus = { ...state.ptyStatus }
         for (const cardId of result.removedCardIds) delete ptyStatus[cardId]
-        return { ptyStatus }
+        return { ptyStatus, unread: withoutUnread(state.unread, result.removedCardIds) }
       })
       persist(result.board)
     },
@@ -238,13 +267,15 @@ export const useAppStore = create<AppState>((set, get) => {
         console.warn('[app-store] startPty 找不到卡片', { cardId })
         return
       }
+      // 舊版看板的卡片沒有 command；手改 board.json 留空字串也視為未設定
+      const command = card.command?.trim() || DEFAULT_CARD_COMMAND
       // 先確保 xterm 存在，才能拿到正確的 cols/rows 開 pty
       const { term } = ensureTerminal(cardId)
       try {
-        await window.gc.pty.spawn(cardId, card.cwd, term.cols, term.rows)
+        await window.gc.pty.spawn(cardId, card.cwd, command, term.cols, term.rows)
         get().setPtyStatus(cardId, 'running')
       } catch (err) {
-        console.error('[app-store] 啟動終端機失敗', { cardId, cwd: card.cwd, err })
+        console.error('[app-store] 啟動終端機失敗', { cardId, cwd: card.cwd, command, err })
         // 把失敗寫進 xterm，否則使用者只會看到一片空白且毫無線索
         const message = err instanceof Error ? err.message : String(err)
         term.write(`\r\n\x1b[31m啟動失敗：${message}\x1b[0m\r\n`)

@@ -43,9 +43,10 @@ function run(file: string, args: string[], options: RunOptions = {}): Promise<st
 
 /**
  * SessionScanner 在 macOS 上的真實實作。
- * getClaudeConfigDir 回傳 Claude Code 的設定目錄（預設 ~/.claude，可用 CLAUDE_CONFIG_DIR 改），
+ * getClaudeConfigDir 回傳 Claude Code 的預設設定目錄（~/.claude，可用 CLAUDE_CONFIG_DIR 改），
  * 它把每個 session 的狀態寫在 <configDir>/sessions/<pid>.json；用 getter 是因為設定目錄
  * 要靠 login shell 探測、啟動後才確定，掃描器不必等它。
+ * 程序自己帶 CLAUDE_CONFIG_DIR（多帳號的啟動指令只對那一個 claude 程序設定）時以程序的為準。
  *
  * 檔案一律同步讀取：都是本機小檔，而這裡每 3 秒一輪，走 libuv threadpool 的話
  * worker 一叫不醒掃描就整個停擺（見 threadpool-watchdog），也徒增 worker 睡醒次數。
@@ -67,8 +68,12 @@ export function createNodeScanDeps(getClaudeConfigDir: () => string): ScanDeps {
         { tolerateExitCode: 1 },
       ),
 
-    readClaudeSession: async (pid): Promise<ClaudeSession | null | 'unreadable'> => {
-      const file = path.join(getClaudeConfigDir(), 'sessions', `${pid}.json`)
+    // e：附上環境變數；ww：不截斷寬度。ps 與這次呼叫之間程序全數結束時以 1 結束，是常態
+    psEnv: (pids) =>
+      run('/bin/ps', ['eww', '-o', 'pid=,command=', '-p', pids.join(',')], { tolerateExitCode: 1 }),
+
+    readClaudeSession: async (pid, configDir): Promise<ClaudeSession | null | 'unreadable'> => {
+      const file = path.join(configDir ?? getClaudeConfigDir(), 'sessions', `${pid}.json`)
       let raw: string
       try {
         raw = fs.readFileSync(file, 'utf8')

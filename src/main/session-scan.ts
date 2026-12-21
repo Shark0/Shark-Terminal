@@ -24,12 +24,18 @@ export interface ScanDeps {
   ps: () => Promise<string>
   /** `lsof -a -d cwd -Fn -p <pids>` 的原始輸出，只需 cwd 那一個 fd */
   lsofCwd: (pids: number[]) => Promise<string>
+  /** `ps eww -o pid=,command= -p <pids>` 的原始輸出：command 後面接著該程序的環境變數 */
+  psEnv: (pids: number[]) => Promise<string>
   /**
-   * 讀 Claude Code 的 session 檔。
+   * 讀 Claude Code 的 session 檔。configDir 是該程序自己的 CLAUDE_CONFIG_DIR
+   * （多帳號時每個帳號一個設定目錄），undefined 代表程序沒設、用預設設定目錄。
    * null：沒有這個檔（不是 claude 的程序）；'unreadable'：檔案存在但暫時讀不到或解析失敗
    * （Claude 是原地覆寫，撞上寫入中途會讀到半截 JSON），兩者必須分開，後者要保留上一輪記憶
    */
-  readClaudeSession: (pid: number) => Promise<ClaudeSession | null | 'unreadable'>
+  readClaudeSession: (
+    pid: number,
+    configDir: string | undefined,
+  ) => Promise<ClaudeSession | null | 'unreadable'>
   /** dir 是 git worktree 的根目錄（.git 是檔案且 gitdir 指向 <repo>/.git/worktrees/<name>） */
   isWorktreeRoot: (dir: string) => Promise<boolean>
   /** 解析 symlink。lsof 回報的是 realpath，卡片 cwd 也得轉成 realpath 才比得上 */
@@ -110,6 +116,20 @@ export function parseLsofCwd(output: string): Map<number, string> {
 }
 
 /**
+ * 解析 `ps eww -o pid=,command=`：每行「pid command… KEY=VALUE…」，取出各程序的 CLAUDE_CONFIG_DIR。
+ * ps 用空白串接環境變數、不加引號，所以含空白的路徑會被截斷——那種設定目錄讀不到 session 檔。
+ */
+export function parseConfigDirs(output: string): Map<number, string> {
+  const dirs = new Map<number, string>()
+  for (const line of output.split('\n')) {
+    const pid = Number(line.trim().split(/\s+/, 1)[0])
+    const matched = line.match(/\sCLAUDE_CONFIG_DIR=(\S+)/)
+    if (Number.isInteger(pid) && matched) dirs.set(pid, matched[1])
+  }
+  return dirs
+}
+
+/**
  * 自 cwd 逐層往上找 worktree 根目錄，只在卡片目錄 root 底下找；
  * cwd 等於 root、不在 root 底下、或 root 為空都回 null。
  */
@@ -146,7 +166,9 @@ interface CardMemory {
 /**
  * 定期掃描每張卡片 pty shell 的子孫程序，推導兩件事：
  * 1. session 正在哪個 worktree 工作（子孫程序的 cwd 落在卡片目錄底下的 worktree）
- * 2. Claude 的回合是否剛結束（busy 轉為其他任何狀態；讀 Claude Code 自己寫的 session 檔）
+ * 2. Claude 的回合是否剛結束（busy 轉為其他任何狀態；讀 Claude Code 自己寫的 session 檔）。
+ *    session 檔在各程序自己的 CLAUDE_CONFIG_DIR 底下——卡片可以用不同帳號的啟動指令，
+ *    設定目錄因此是每個程序各自的，要從程序的環境變數讀
  *
  * 用程序 cwd 而非 git 指令，是因為 Claude 是在 session 內建立 worktree 後 cd 進去跑指令，
  * 卡片的 cwd 從頭到尾都是 repo 根目錄，讀根目錄的 HEAD 永遠只會看到 master。
@@ -246,12 +268,21 @@ export class SessionScanner {
       }
     }
 
+    let configDirs = new Map<number, string>()
+    if (allPids.length > 0) {
+      try {
+        configDirs = parseConfigDirs(await this.deps.psEnv(allPids))
+      } catch (err) {
+        console.warn('[session-scan] 讀取程序環境變數失敗，這一輪一律到預設設定目錄找 session 檔', { err })
+      }
+    }
+
     for (const entry of entries) {
       const pids = descendants.get(entry.cardId) ?? []
       const memory = this.memoryFor(entry)
       const root = await this.rootOf(entry.cwd)
       await this.updateWorktree(entry, root, pids, cwds, table, memory)
-      await this.updateClaudeStatus(entry, pids, table, memory)
+      await this.updateClaudeStatus(entry, pids, table, configDirs, memory)
     }
   }
 
@@ -324,13 +355,14 @@ export class SessionScanner {
     entry: PtyEntry,
     pids: number[],
     table: ProcessTable,
+    configDirs: Map<number, string>,
     memory: CardMemory,
   ): Promise<void> {
     // pids 是 BFS 順序，第一個有 session 檔的就是離 shell 最近的主 session；
     // teammate 也是 claude 程序、也有 session 檔，但它們的狀態不代表這張卡片
     let status: string | null = null
     for (const pid of pids) {
-      const session = await this.deps.readClaudeSession(pid)
+      const session = await this.deps.readClaudeSession(pid, configDirs.get(pid))
       if (session === null) continue
       // 主 session 檔正被改寫：保留上一輪記憶，也不能往下改讀 teammate 的狀態
       if (session === 'unreadable') return

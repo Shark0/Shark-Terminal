@@ -10,10 +10,10 @@
 
 - 首次啟動是空白看板，自行建立需要的工作階段欄位
 - 卡片可跨欄拖拉、同欄重排；欄位本身也可拖拉調整順序
-- 每張卡片是一個內嵌終端機，記住工作目錄，開啟後自動執行 `claude`
+- 每張卡片是一個內嵌終端機，記住工作目錄，開啟後自動執行卡片的啟動指令（預設 `claude`）；多個 Claude 帳號時可改成 rc 檔裡定義的指令，例如 `claude-gmail`
 - 狀態燈一眼看出執行中 / 閒置 / 已停止
 - 卡片顯示所在 git branch（master / main 不顯示）；session 在 repo 內建立 worktree 工作時，改顯示該 worktree 的目錄名
-- Claude 完成工作、等你回覆時播放系統提示音（讀取 Claude Code 寫在 `~/.claude/sessions/` 的狀態）
+- Claude 完成工作、等你回覆時播放系統提示音，卡片標題旁亮紅點、Dock 圖示顯示未讀卡片數；點開卡片即清除（讀取 Claude Code 寫在 `<CLAUDE_CONFIG_DIR>/sessions/` 的狀態，各帳號的設定目錄分開讀）
 - ⌘K 模糊搜尋快速跳轉
 
 ## 下載安裝
@@ -77,6 +77,7 @@ npm run smoke:drag  # 終端機 B：自動拖曳六種情境（同欄重排、�
 
 - 關閉視窗即結束 app（不像多數 macOS app 會留在 Dock），所有終端機 session 也會跟著關掉，session 不會保活
 - 狀態燈只反映「有沒有輸出在流動」，不會判斷 Claude 是否正在等你回答；提示音依 Claude Code 的 session 狀態檔每 3 秒取樣一次，回合結束後最多 3 秒才響，3 秒內就結束的極短回合可能漏掉
+- 帳號的設定目錄從 claude 程序的環境變數 `CLAUDE_CONFIG_DIR` 讀，路徑含空白時讀不到，該卡片不會響提示音也不會亮紅點
 - worktree 偵測靠的是 Claude 跑指令時子程序的工作目錄，session 只用 Read / Edit 而從沒在 worktree 裡跑過指令的話偵測不到；偵測到的 worktree 會記在卡片上，直到目錄被移除或卡片的工作目錄改變才清除
 - 0.2 之後建立的卡片不再有舊版的 `command` 欄位，降版回 0.1.x 會把整份看板判為損毀、備份後重置；備份檔還在，手動替每張卡片加回 `"command": "claude"` 即可還原
 - 沒有 Apple 開發者簽章，首次開啟需手動解除 quarantine（見上方安裝步驟）

@@ -112,6 +112,7 @@ const ptyManager = new PtyManager(
 const SESSION_SCAN_INTERVAL_MS = 3000
 
 // Claude Code 的設定目錄可用 CLAUDE_CONFIG_DIR 改，session 狀態檔跟著它走。
+// 這裡決定的是預設值：claude 程序自己沒帶 CLAUDE_CONFIG_DIR 時才用（見 scan-deps）。
 // 從 Finder / Dock 啟動時 process.env 沒有 rc 檔的 export，先用預設值讓掃描器能立刻開工，
 // 再用 login shell 探測一次（與卡片內 shell 讀同一套 rc）；探測結果出來前只是暫時讀不到 session 檔
 let claudeConfigDir = cleanEnv.CLAUDE_CONFIG_DIR || join(homedir(), '.claude')

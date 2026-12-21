@@ -9,8 +9,8 @@ const api: GcApi = {
       ipcRenderer.invoke('board:save', board) as Promise<{ writeFailed: boolean }>,
   },
   pty: {
-    spawn: (cardId, cwd, cols, rows) =>
-      ipcRenderer.invoke('pty:spawn', cardId, cwd, cols, rows) as Promise<void>,
+    spawn: (cardId, cwd, command, cols, rows) =>
+      ipcRenderer.invoke('pty:spawn', cardId, cwd, command, cols, rows) as Promise<void>,
     knownWorktrees: () =>
       ipcRenderer.invoke('pty:worktrees') as Promise<Array<{ cardId: string; worktree: string }>>,
     write: (cardId, data) => ipcRenderer.send('pty:write', cardId, data),
@@ -40,6 +40,14 @@ const api: GcApi = {
       ipcRenderer.off('pty:worktree', listener)
     }
   },
+  onClaudeIdle: (cb) => {
+    const listener = (_event: unknown, cardId: string): void => cb(cardId)
+    ipcRenderer.on('claude:idle', listener)
+    return () => {
+      ipcRenderer.off('claude:idle', listener)
+    }
+  },
+  setUnreadCount: (count) => ipcRenderer.send('app:unread-count', count),
   onBoardWriteError: (cb) => {
     const listener = (_event: unknown, message: string): void => cb(message)
     ipcRenderer.on('board:write-error', listener)

@@ -7,6 +7,7 @@ import {
   descendantsOf,
   findWorktreeRoot,
   parseEtime,
+  parseConfigDirs,
   parseLsofCwd,
   parsePs,
 } from '../../src/main/session-scan'
@@ -61,6 +62,20 @@ describe('descendantsOf', () => {
 
   it('沒有子程序時回傳空陣列', () => {
     expect(descendantsOf(parsePs(''), 10)).toEqual([])
+  })
+})
+
+describe('parseConfigDirs', () => {
+  it('取出各程序環境變數裡的 CLAUDE_CONFIG_DIR，沒設的程序不在結果裡', () => {
+    const out =
+      '  11 claude --resume TERM=xterm CLAUDE_CONFIG_DIR=/Users/x/.claude-gmail PATH=/usr/bin\n' +
+      '  12 /bin/zsh -l PATH=/usr/bin\n'
+    expect(parseConfigDirs(out)).toEqual(new Map([[11, '/Users/x/.claude-gmail']]))
+  })
+
+  it('空輸出與壞行不拋錯', () => {
+    expect(parseConfigDirs('').size).toBe(0)
+    expect(parseConfigDirs('garbage CLAUDE_CONFIG_DIR=/tmp/x\n').size).toBe(0)
   })
 })
 
@@ -123,6 +138,8 @@ function fakeEnv() {
     ps: '',
     cwds: new Map<number, string>(),
     sessions: new Map<number, ClaudeSession | 'unreadable'>(),
+    /** pid → 該程序的 CLAUDE_CONFIG_DIR；有設定的程序，session 檔只在那個目錄讀得到 */
+    configDirs: new Map<number, string>(),
     worktreeRoots: new Set<string>(),
     realpaths: new Map<string, string>(),
   }
@@ -133,7 +150,15 @@ function fakeEnv() {
         .filter((pid) => state.cwds.has(pid))
         .map((pid) => `p${pid}\nfcwd\nn${state.cwds.get(pid)}\n`)
         .join(''),
-    readClaudeSession: async (pid) => state.sessions.get(pid) ?? null,
+    psEnv: async (pids) =>
+      pids
+        .map((pid) => {
+          const dir = state.configDirs.get(pid)
+          return `${pid} claude${dir ? ` CLAUDE_CONFIG_DIR=${dir}` : ''} PATH=/usr/bin\n`
+        })
+        .join(''),
+    readClaudeSession: async (pid, configDir) =>
+      configDir === state.configDirs.get(pid) ? (state.sessions.get(pid) ?? null) : null,
     isWorktreeRoot: async (dir) => state.worktreeRoots.has(dir),
     realpath: async (p) => state.realpaths.get(p) ?? p,
   }
@@ -455,6 +480,29 @@ describe('SessionScanner Claude 完成偵測', () => {
     state.sessions.set(11, { status: 'idle', procStart: START })
     await scanner.scan()
     expect(onIdle).toHaveBeenCalledTimes(1)
+  })
+
+  it('claude 程序自己帶 CLAUDE_CONFIG_DIR（多帳號的啟動指令）時，到那個設定目錄讀 session 檔', async () => {
+    const { run, state } = busyThen('idle')
+    state.configDirs.set(11, '/home/.claude-gmail')
+    expect(await run()).toHaveBeenCalledTimes(1)
+  })
+
+  it('讀不到程序環境變數時退回預設設定目錄，預設帳號的卡片照常回報', async () => {
+    const { state, deps } = fakeEnv()
+    deps.psEnv = async () => {
+      throw new Error('ps 失敗')
+    }
+    state.ps = psLine(10, 1) + psLine(11, 10)
+    state.sessions.set(11, { status: 'busy', procStart: START })
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const { scanner, onIdle } = makeScanner(oneCard, deps)
+    await scanner.scan()
+    state.sessions.set(11, { status: 'idle', procStart: START })
+    await scanner.scan()
+    expect(onIdle).toHaveBeenCalledTimes(1)
+    expect(warn).toHaveBeenCalled()
+    warn.mockRestore()
   })
 
   it('主 session 檔讀不到時不會往下改讀 teammate 的狀態', async () => {

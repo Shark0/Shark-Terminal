@@ -13,9 +13,6 @@ export interface SpawnOptions {
 export type PtySpawner = (opts: SpawnOptions) => IPty
 
 const KILL_TIMEOUT_MS = 500
-/** 每張卡片開 shell 後自動執行的指令——這個工具就是為 Claude Code 做的，不開放自訂 */
-const CLAUDE_COMMAND = 'claude'
-
 /** 一張卡片的 pty 與開它時的工作目錄；cwd 給 session 掃描判斷 worktree 是否在卡片目錄底下 */
 interface PtyRecord {
   pty: IPty
@@ -42,11 +39,12 @@ export class PtyManager {
   ) {}
 
   /**
-   * 開一個 login shell 並把 claude 指令寫進去。
-   * 不直接 spawn claude 的原因：login shell 才有完整 PATH，
+   * 開一個 login shell 並把卡片的啟動指令（claude、claude-gmail…）寫進去。
+   * 不直接 spawn 指令的原因：login shell 才有完整 PATH 與 rc 檔定義的 function / alias
+   * （多帳號的啟動指令通常就是 rc 檔裡的 function），
    * 且 Claude 結束後會回到 shell prompt，pty 不會跟著消失。
    */
-  spawn(cardId: string, cwd: string, cols: number, rows: number): void {
+  spawn(cardId: string, cwd: string, command: string, cols: number, rows: number): void {
     if (this.ptys.has(cardId)) {
       console.warn('[pty-manager] cardId 已有 pty，先關閉舊的再重建', { cardId })
       this.kill(cardId)
@@ -78,9 +76,9 @@ export class PtyManager {
     this.ptys.set(cardId, { pty, cwd })
 
     try {
-      pty.write(`${CLAUDE_COMMAND}\n`)
+      pty.write(`${command}\n`)
     } catch (err) {
-      console.warn('[pty-manager] 寫入 claude 指令失敗', { cardId, err })
+      console.warn('[pty-manager] 寫入啟動指令失敗', { cardId, command, err })
     }
   }
 

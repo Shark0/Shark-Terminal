@@ -12,7 +12,7 @@ import {
   useSensors,
 } from '@dnd-kit/core'
 import { SortableContext, horizontalListSortingStrategy } from '@dnd-kit/sortable'
-import type { Board } from '@shared/types'
+import { DEFAULT_CARD_COMMAND, type Board } from '@shared/types'
 import { moveCard as moveCardIn, moveColumn as moveColumnIn } from '../store/board-reducer'
 import { useAppStore } from '../store/app-store'
 import CardDialog, { type CardDraft } from './CardDialog'
@@ -174,6 +174,7 @@ export default function BoardPane({ home }: Props): JSX.Element {
     const payload = {
       title: draft.title.trim(),
       cwd: draft.cwd.trim(),
+      command: draft.command.trim() || DEFAULT_CARD_COMMAND,
       note: draft.note,
     }
     if (dialog.mode === 'create') {

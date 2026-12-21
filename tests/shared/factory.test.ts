@@ -31,10 +31,16 @@ describe('newCard', () => {
       id: 'card_1',
       title: '訂單結帳重構',
       cwd: '/tmp/project-a',
+      command: 'claude',
       note: '',
       createdAt: '2026-08-27T00:00:00.000Z',
       updatedAt: '2026-08-27T00:00:00.000Z',
     })
+  })
+
+  it('command 有提供時保留，讓卡片用其他帳號的啟動指令', () => {
+    const card = newCard({ title: 'T', cwd: '/tmp', command: 'claude-gmail' }, 'card_3', '2026-08-27T00:00:00.000Z')
+    expect(card.command).toBe('claude-gmail')
   })
 
   it('note 有提供時保留', () => {

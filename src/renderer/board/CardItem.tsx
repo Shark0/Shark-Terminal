@@ -15,6 +15,8 @@ interface Props {
   active: boolean
   home: string
   status: PtyStatus | undefined
+  /** Claude 回合結束後還沒被看過 */
+  unread: boolean
   /** undefined 代表尚未查詢，null 代表非 git 目錄 */
   branch: string | null | undefined
   onSelect: () => void
@@ -26,6 +28,7 @@ export default function CardItem({
   active,
   home,
   status,
+  unread,
   branch,
   onSelect,
   onEdit,
@@ -69,6 +72,15 @@ export default function CardItem({
       } ${isDragging ? 'opacity-30' : ''}`}
     >
       <div className="flex items-center gap-2">
+        {/* 未讀紅點放在標題左側，與右側的狀態燈分開，不會被讀成第四種執行狀態 */}
+        {unread && (
+          <span
+            role="status"
+            aria-label="Claude 已完成，尚未查看"
+            title="Claude 已完成，尚未查看"
+            className="h-2 w-2 shrink-0 rounded-full bg-danger"
+          />
+        )}
         <span className="min-w-0 flex-1 truncate text-[13px] leading-5 text-fg">{card.title}</span>
         <StatusDot status={status} />
       </div>

@@ -42,6 +42,14 @@ describe('isValidBoard', () => {
     expect(isValidBoard(board)).toBe(true)
   })
 
+  it('卡片可帶 command 字串欄位；不是字串時拒絕', () => {
+    const board = sampleBoard()
+    board.cards.card_1 = { ...board.cards.card_1, command: 'claude-gmail' }
+    expect(isValidBoard(board)).toBe(true)
+    ;(board.cards.card_1 as unknown as Record<string, unknown>).command = 1
+    expect(isValidBoard(board)).toBe(false)
+  })
+
   it('卡片可帶 worktree 字串欄位', () => {
     const board = sampleBoard()
     board.cards.card_1 = { ...board.cards.card_1, worktree: '/tmp/.worktrees/feat' }

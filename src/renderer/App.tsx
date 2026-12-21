@@ -16,6 +16,7 @@ export default function App(): JSX.Element {
   const setPtyStatus = useAppStore((s) => s.setPtyStatus)
   const setWriteFailedNotice = useAppStore((s) => s.setWriteFailedNotice)
   const updateCard = useAppStore((s) => s.updateCard)
+  const unreadCount = useAppStore((s) => Object.keys(s.unread).length)
   /** 偵測到的 worktree 記到卡片上並存檔，app 重啟後停掉的卡片仍看得出它屬於哪個 worktree */
   const applyWorktree = useCallback(
     (cardId: string, worktree: string | null) => {
@@ -60,6 +61,10 @@ export default function App(): JSX.Element {
       setPtyStatus(cardId, 'stopped')
     })
     const offWorktree = window.gc.onPtyWorktree(applyWorktree)
+    const offClaudeIdle = window.gc.onClaudeIdle((cardId) => {
+      const { activeCardId, markUnread } = useAppStore.getState()
+      markUnread(cardId, activeCardId === cardId && document.hasFocus())
+    })
     const offWriteError = window.gc.onBoardWriteError((message) => {
       console.error('[App] 看板寫入失敗', { message })
       setWriteFailedNotice()
@@ -68,9 +73,25 @@ export default function App(): JSX.Element {
       offData()
       offExit()
       offWorktree()
+      offClaudeIdle()
       offWriteError()
     }
   }, [setPtyStatus, setWriteFailedNotice, applyWorktree])
+
+  // 未讀紅點：視窗在背景時，開著的卡片回合結束也會標未讀；切回視窗就算看過了
+  useEffect(() => {
+    const onFocus = (): void => {
+      const { activeCardId, clearUnread } = useAppStore.getState()
+      if (activeCardId) clearUnread(activeCardId)
+    }
+    window.addEventListener('focus', onFocus)
+    return () => window.removeEventListener('focus', onFocus)
+  }, [])
+
+  // 未讀卡片數同步到 Dock 圖示的 badge，視窗被蓋住或縮小時也看得到
+  useEffect(() => {
+    window.gc.setUnreadCount(unreadCount)
+  }, [unreadCount])
 
   // 狀態燈：500ms 輪詢一次，store 只在狀態真的變化時才更新
   useEffect(() => {

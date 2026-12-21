@@ -56,6 +56,7 @@ beforeEach(() => {
     writeFailedNotice: false,
     ptyStatus: {},
     branches: {},
+    unread: {},
   })
 })
 
@@ -436,5 +437,42 @@ describe('writeFailedNotice', () => {
     await Promise.resolve()
 
     expect(useAppStore.getState().writeFailedNotice).toBe(false)
+  })
+})
+
+describe('未讀紅點', () => {
+  beforeEach(() => {
+    useAppStore.setState({ board: fixtureBoard() })
+  })
+
+  it('回合結束時標未讀；使用者正看著那張卡片則不標', () => {
+    useAppStore.getState().markUnread('card_a', true)
+    expect(useAppStore.getState().unread).toEqual({})
+    useAppStore.getState().markUnread('card_a', false)
+    expect(useAppStore.getState().unread).toEqual({ card_a: true })
+  })
+
+  it('卡片已被刪除時延遲送達的推播不留下未讀', () => {
+    useAppStore.getState().markUnread('card_gone', false)
+    expect(useAppStore.getState().unread).toEqual({})
+  })
+
+  it('選取卡片即清掉它的未讀，選取其他卡片或取消選取不影響', () => {
+    useAppStore.getState().markUnread('card_a', false)
+    useAppStore.getState().setActiveCard(null)
+    expect(useAppStore.getState().unread).toEqual({ card_a: true })
+    useAppStore.getState().setActiveCard('card_a')
+    expect(useAppStore.getState().unread).toEqual({})
+  })
+
+  it('刪除卡片或欄位時一併清掉未讀', () => {
+    useAppStore.getState().markUnread('card_a', false)
+    useAppStore.getState().deleteCard('card_a')
+    expect(useAppStore.getState().unread).toEqual({})
+
+    useAppStore.setState({ board: fixtureBoard() })
+    useAppStore.getState().markUnread('card_a', false)
+    useAppStore.getState().deleteColumn('col_0')
+    expect(useAppStore.getState().unread).toEqual({})
   })
 })

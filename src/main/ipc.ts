@@ -1,4 +1,4 @@
-import { type BrowserWindow, dialog, ipcMain, shell } from 'electron'
+import { type BrowserWindow, app, dialog, ipcMain, shell } from 'electron'
 import type { Board } from '@shared/types'
 import type { BoardStore } from './board-store'
 import type { PtyManager } from './pty-manager'
@@ -26,14 +26,17 @@ export function registerIpc(
     return { writeFailed: store.hasWriteFailure }
   })
 
-  ipcMain.handle('pty:spawn', (_event, cardId: string, cwd: string, cols: number, rows: number) => {
-    try {
-      ptyManager.spawn(cardId, cwd, cols, rows)
-    } catch (err) {
-      console.error('[ipc] pty:spawn 失敗', { cardId, cwd, err })
-      throw err
-    }
-  })
+  ipcMain.handle(
+    'pty:spawn',
+    (_event, cardId: string, cwd: string, command: string, cols: number, rows: number) => {
+      try {
+        ptyManager.spawn(cardId, cwd, command, cols, rows)
+      } catch (err) {
+        console.error('[ipc] pty:spawn 失敗', { cardId, cwd, command, err })
+        throw err
+      }
+    },
+  )
   ipcMain.handle('pty:worktrees', () => scanner.knownWorktrees())
   ipcMain.on('pty:write', (_event, cardId: string, data: string) => {
     ptyManager.write(cardId, data)
@@ -43,6 +46,11 @@ export function registerIpc(
   })
   ipcMain.on('pty:kill', (_event, cardId: string) => {
     ptyManager.kill(cardId)
+  })
+
+  // 未讀卡片數由 renderer 決定（它才知道哪張卡片正被看著），這裡只負責畫到 Dock 圖示上
+  ipcMain.on('app:unread-count', (_event, count: number) => {
+    app.dock?.setBadge(count > 0 ? String(count) : '')
   })
 
   ipcMain.handle('git:branch', (_event, cwd: string) => {
@@ -88,12 +96,14 @@ export function registerIpc(
 
   // session 掃描結果：偵測到 worktree（或它被移除，帶 null）推給 renderer 記到卡片上；
   // Claude 回合結束（busy → 其他任何狀態，含 idle / waiting / shell）時用系統提示音通知，
-  // 不論卡片是否在前景
+  // 不論卡片是否在前景；同時推給 renderer，由它決定要不要亮未讀紅點
   scanner.onWorktree((cardId, worktree) => {
     const win = getWindow()
     if (win && !win.isDestroyed()) win.webContents.send('pty:worktree', cardId, worktree)
   })
-  scanner.onClaudeIdle(() => {
+  scanner.onClaudeIdle((cardId) => {
     shell.beep()
+    const win = getWindow()
+    if (win && !win.isDestroyed()) win.webContents.send('claude:idle', cardId)
   })
 }

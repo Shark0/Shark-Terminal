@@ -18,6 +18,7 @@ export default function Column({ column, home, onAddCard, onEditCard }: Props): 
   const setActiveCard = useAppStore((s) => s.setActiveCard)
   const ptyStatus = useAppStore((s) => s.ptyStatus)
   const branches = useAppStore((s) => s.branches)
+  const unread = useAppStore((s) => s.unread)
 
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
     id: column.id,
@@ -54,6 +55,7 @@ export default function Column({ column, home, onAddCard, onEditCard }: Props): 
                 home={home}
                 active={activeCardId === cardId}
                 status={ptyStatus[cardId]}
+                unread={unread[cardId] === true}
                 branch={branches[card.cwd]}
                 onSelect={() => setActiveCard(cardId)}
                 onEdit={() => onEditCard(cardId)}

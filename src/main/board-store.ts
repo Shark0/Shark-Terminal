@@ -24,6 +24,8 @@ function isCard(value: unknown): value is Card {
     typeof c.id === 'string' &&
     typeof c.title === 'string' &&
     typeof c.cwd === 'string' &&
+    // 舊版看板的卡片沒有 command，啟動時落到 DEFAULT_CARD_COMMAND
+    (c.command == null || typeof c.command === 'string') &&
     typeof c.note === 'string' &&
     // null 也接受：README 邀請使用者手改 board.json，清空欄位最自然的寫法就是 null
     (c.worktree == null || typeof c.worktree === 'string') &&
