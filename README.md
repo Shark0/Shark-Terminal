@@ -60,6 +60,14 @@ npm run build:mac # 打包成 .dmg（arm64 與 x64 各一包）
 
 打包完成後會刪掉 `release/mac`、`release/mac-arm64` 裡解開的 `.app`，只留 `.dmg`，避免 Spotlight／Launchpad 同時列出多個 Shark Terminal。
 
+發佈到 GitHub Release（需先 push，token 讀自 `~/.config/shark-terminal/github-release-token`）：
+
+```bash
+scripts/publish-release.sh release-notes.md  # 以 package.json 的版號建立 v<version>，上傳兩個 dmg
+```
+
+兩個 dmg 都上傳成功且大小相符後，腳本會刪掉本機的 dmg 與 blockmap；任何一步失敗就保留，修好後可重試。
+
 拖曳卡片的行為牽涉 dnd-kit 的碰撞偵測與真實版面，jsdom 測不到，另有一支在真的 Electron 裡跑的煙霧測試：
 
 ```bash
