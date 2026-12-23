@@ -14,9 +14,9 @@ describe('withoutInheritedIdentity', () => {
     expect(env).toEqual({})
   })
 
-  it('保留 CLAUDE_CONFIG_DIR——那是使用者自己的設定目錄，掃描器也靠它找 session 檔', () => {
-    const env = withoutInheritedIdentity({ CLAUDE_CONFIG_DIR: '/tmp/my-claude', CLAUDECODE: '1' })
-    expect(env).toEqual({ CLAUDE_CONFIG_DIR: '/tmp/my-claude' })
+  it('剔除 CLAUDE_CONFIG_DIR——從 claude-gmail session 啟動 app 時，留著每張卡片的 claude 都會變成那個帳號', () => {
+    const env = withoutInheritedIdentity({ CLAUDE_CONFIG_DIR: '/Users/x/.claude-gmail', PATH: '/usr/bin' })
+    expect(env).toEqual({ PATH: '/usr/bin' })
   })
 
   it('剔除 Terminal.app 的身分——留著每張卡片會共用同一個 per-session 歷史檔', () => {

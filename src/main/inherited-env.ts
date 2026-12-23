@@ -9,6 +9,8 @@
  *    用前綴排除而非逐項列舉，Claude 之後新增標記才不會靜默漏掉；純設定用途的 CLAUDE_*
  *    （CLAUDE_CODE_USE_BEDROCK 之類）跟著被清掉無妨——那種變數會寫在 rc 檔裡，
  *    卡片開的是 login shell，自己會載回來。
+ *    CLAUDE_CONFIG_DIR 也一樣要清：從 claude-gmail 之類的多帳號 session 啟動 app 時會帶著那個帳號的
+ *    設定目錄，留著的話每張卡片打 claude 都變成那個帳號。
  * 2. TERM_PROGRAM / TERM_SESSION_ID：/etc/zshrc 最後一行是
  *    `. "/etc/zshrc_$TERM_PROGRAM"`，值為 Apple_Terminal 時會載入 macOS 的 per-session
  *    歷史機制，把 HISTFILE 改指到 ~/.zsh_sessions/$TERM_SESSION_ID.historynew。
@@ -18,9 +20,6 @@
  *    GIT_EDITOR=true 留著，卡片裡的 git commit（不帶 -m）會因為訊息是空的直接中止，
  *    git rebase -i 也變成沒有動作。
  */
-
-/** 掃描器要靠它找 session 檔，是唯一該留下的 CLAUDE_* */
-const KEPT_CLAUDE_ENV = 'CLAUDE_CONFIG_DIR'
 
 const INHERITED_MARKERS = new Set([
   'TERM_PROGRAM',
@@ -39,7 +38,7 @@ const INHERITED_MARKERS = new Set([
 export function withoutInheritedIdentity(source: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {}
   for (const [key, value] of Object.entries(source)) {
-    if (key.startsWith('CLAUDE') && key !== KEPT_CLAUDE_ENV) continue
+    if (key.startsWith('CLAUDE')) continue
     if (INHERITED_MARKERS.has(key)) continue
     env[key] = value
   }
